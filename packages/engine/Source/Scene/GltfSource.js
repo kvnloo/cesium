@@ -29,7 +29,7 @@ import InstanceAttributeSemantic from "./InstanceAttributeSemantic.js";
 import ModelComponents from "./ModelComponents.js";
 import PrimitiveLoadPlan from "./PrimitiveLoadPlan.js";
 import ResourceCache from "./ResourceCache.js";
-import ResourceLoader from "./ResourceLoader.js";
+import getLoaderError from "./getLoaderError.js";
 import VertexAttributeSemantic from "./VertexAttributeSemantic.js";
 import GltfGpmLoader from "./Model/Extensions/Gpm/GltfGpmLoader.js";
 import GltfMeshPrimitiveGpmLoader from "./Model/Extensions/Gpm/GltfMeshPrimitiveGpmLoader.js";
@@ -75,9 +75,9 @@ const {
  *
  * @private
  */
-const GltfLoaderState = {
+const GltfSourceState = {
   /**
-   * The initial state of the glTF loader before load() is called.
+   * The initial state of the glTF source before load() is called.
    *
    * @type {number}
    * @constant
@@ -128,12 +128,13 @@ const GltfLoaderState = {
 /**
  * Loads a glTF model.
  * <p>
- * Implements the {@link ResourceLoader} interface.
+ * Implements the {@link ModelSource} interface.
  * </p>
  *
+ * @implements {ModelSource}
  * @private
  */
-class GltfLoader extends ResourceLoader {
+class GltfSource {
   /**
    * @param {object} options Object with the following properties:
    * @param {Resource} options.gltfResource The {@link Resource} containing the glTF. This is often the path of the .gltf or .glb file, but may also be the path of the .b3dm, .i3dm, or .cmpt file containing the embedded glb. .cmpt resources should have a URI fragment indicating the index of the inner content to which the glb belongs in order to individually identify the glb in the cache, e.g. http://example.com/tile.cmpt#index=2.
@@ -149,8 +150,6 @@ class GltfLoader extends ResourceLoader {
    * @param {boolean} [options.renameBatchIdSemantic=false] If <code>true</code>, rename _BATCHID or BATCHID to _FEATURE_ID_0. This is used for .b3dm models
    */
   constructor(options) {
-    super();
-
     options = options ?? Frozen.EMPTY_OBJECT;
     const {
       gltfResource,
@@ -189,7 +188,7 @@ class GltfLoader extends ResourceLoader {
     this._sortedFeatureTextureIds = undefined;
 
     this._gltfJsonLoader = undefined;
-    this._state = GltfLoaderState.NOT_LOADED;
+    this._state = GltfSourceState.NOT_LOADED;
     this._promise = undefined;
 
     // Information about whether post-processing is needed after loading
@@ -206,18 +205,6 @@ class GltfLoader extends ResourceLoader {
 
     // Loaded results
     this._components = undefined;
-  }
-
-  /**
-   * The cache key of the resource.
-   *
-   *
-   * @type {string}
-   * @readonly
-   * @private
-   */
-  get cacheKey() {
-    return undefined;
   }
 
   /**
@@ -263,7 +250,7 @@ class GltfLoader extends ResourceLoader {
    * Loads the resource: parses the glTF into the component tree, and loads
    * the data the tree needs before GPU resources are created, such as
    * accessor values, structural metadata, and outlines.
-   * @returns {Promise.<GltfLoader>} A promise which resolves to the loader when the component tree is complete.
+   * @returns {Promise.<GltfSource>} A promise which resolves to the loader when the component tree is complete.
    * @exception {RuntimeError} Unsupported glTF version
    * @exception {RuntimeError} Unsupported glTF Extension
    * @private
@@ -282,7 +269,7 @@ class GltfLoader extends ResourceLoader {
    * @private
    */
   isUnloaded() {
-    return this._state === GltfLoaderState.UNLOADED;
+    return this._state === GltfSourceState.UNLOADED;
   }
 
   /**
@@ -305,12 +292,12 @@ class GltfLoader extends ResourceLoader {
     this._components = undefined;
     this._gltfJson = undefined;
     this._typedArray = undefined;
-    this._state = GltfLoaderState.UNLOADED;
+    this._state = GltfSourceState.UNLOADED;
   }
 }
 
 async function loadResources(loader) {
-  loader._state = GltfLoaderState.LOADING;
+  loader._state = GltfSourceState.LOADING;
 
   try {
     const gltfJsonLoader = ResourceCache.getGltfJsonLoader({
@@ -322,18 +309,14 @@ async function loadResources(loader) {
     loader._gltfJsonLoader = gltfJsonLoader;
     await gltfJsonLoader.load();
 
-    if (
-      loader.isDestroyed() ||
-      loader.isUnloaded() ||
-      gltfJsonLoader.isDestroyed()
-    ) {
+    if (loader.isUnloaded() || gltfJsonLoader.isDestroyed()) {
       return;
     }
 
     parse(loader);
     await Promise.all(loader._loaderPromises);
 
-    if (loader.isDestroyed() || loader.isUnloaded()) {
+    if (loader.isUnloaded()) {
       return;
     }
 
@@ -353,23 +336,23 @@ async function loadResources(loader) {
       loader._gltfJsonLoader = undefined;
     }
 
-    loader._state = GltfLoaderState.READY;
+    loader._state = GltfSourceState.READY;
 
     return loader;
   } catch (error) {
-    if (loader.isDestroyed()) {
+    if (loader.isUnloaded()) {
       return;
     }
 
-    loader._state = GltfLoaderState.FAILED;
+    loader._state = GltfSourceState.FAILED;
     handleError(loader, error);
   }
 }
 
-function handleError(gltfLoader, error) {
-  gltfLoader.unload();
+function handleError(gltfSource, error) {
+  gltfSource.unload();
   const errorMessage = "Failed to load glTF";
-  throw gltfLoader.getError(errorMessage, error);
+  throw getLoaderError(errorMessage, error);
 }
 
 function setStructuralMetadata(loader) {
@@ -397,9 +380,9 @@ function setStructuralMetadata(loader) {
 
 /**
  * Clears the values of the outlined primitives' attributes and indices, which
- * the loader holds in memory.
+ * the source holds in memory.
  *
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @private
  */
 function clearOutlineGeometry(loader) {
@@ -535,7 +518,7 @@ async function loadAccessorBufferView(
   const { gltfJson } = loader;
 
   await bufferViewLoader.load();
-  if (loader.isDestroyed()) {
+  if (loader.isUnloaded()) {
     return;
   }
 
@@ -586,7 +569,7 @@ function loadAccessorTypedArray(loader, accessor) {
   const { gltfJson } = loader;
 
   const promise = bufferViewLoader.load().then(() => {
-    if (loader.isDestroyed()) {
+    if (loader.isUnloaded()) {
       return;
     }
     const result = getPackedAccessorValues(
@@ -824,7 +807,7 @@ function isClassificationAttribute(attributeSemantic) {
 /**
  * Loads the tightly packed values of an attribute into its typed array.
  *
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @param {ModelComponents.Attribute} attribute
  * @param {GltfVertexDataLoader} vertexDataLoader
  * @returns {Promise<void>}
@@ -832,7 +815,7 @@ function isClassificationAttribute(attributeSemantic) {
  */
 async function loadPackedAttribute(loader, attribute, vertexDataLoader) {
   await vertexDataLoader.load();
-  if (loader.isDestroyed() || vertexDataLoader.isDestroyed()) {
+  if (loader.isUnloaded() || vertexDataLoader.isDestroyed()) {
     return;
   }
 
@@ -917,7 +900,7 @@ function loadAttribute(
 
 async function loadIndicesTypedArray(loader, indices, indexDataLoader) {
   await indexDataLoader.load();
-  if (loader.isDestroyed() || indexDataLoader.isDestroyed()) {
+  if (loader.isUnloaded() || indexDataLoader.isDestroyed()) {
     return;
   }
 
@@ -955,7 +938,7 @@ function loadIndices(loader, accessorId, primitive) {
  * Loads the packed values of a primitive's attributes and indices, which
  * outlines are generated from.
  *
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @param {PrimitiveLoadPlan} loadPlan
  * @returns {Promise}
  * @private
@@ -1019,7 +1002,7 @@ function loadTexture(
 
 /**
  * Load textures and parse factors for the KHR_materials_pbrSpecularGlossiness extension
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @param {object} specularGlossinessInfo The contents of the KHR_materials_pbrSpecularGlossiness extension in the parsed glTF JSON
  * @returns {ModelComponents.SpecularGlossiness}
  * @private
@@ -1052,7 +1035,7 @@ function loadSpecularGlossiness(loader, specularGlossinessInfo) {
 
 /**
  * Load textures and parse factors for a metallic-roughness PBR model in a glTF material
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @param {object} metallicRoughnessInfo The contents of a pbrMetallicRoughness property in the parsed glTF JSON
  * @returns {ModelComponents.MetallicRoughness}
  * @private
@@ -1200,7 +1183,7 @@ function loadLineStyle(lineStyleInfo) {
 /**
  * Load textures and parse factors and flags for a glTF material
  *
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @param {object} gltfMaterial An entry from the <code>.materials</code> array in the glTF JSON
  * @returns {ModelComponents.Material}
  * @private
@@ -1598,7 +1581,7 @@ function loadEdgeVisibility(loader, edgeVisibilityExtension) {
 
 /**
  * Load resources associated with a mesh primitive for a glTF node
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @param {object} gltfPrimitive One of the primitives in a mesh
  * @returns {ModelComponents.Primitive}
  * @private
@@ -1763,7 +1746,7 @@ function loadPrimitiveOutline(loader, outlineExtension) {
 
 /**
  * Load EXT_mesh_polygon.
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @param {object} gltfPrimitive
  * @param {EXTMeshPolygonExtension} polygonExtension
  * @returns {ModelComponents.Polygon}
@@ -1817,7 +1800,7 @@ function loadMeshPolygonExtension(loader, gltfPrimitive, polygonExtension) {
 
 /**
  * Load CESIUM_mesh_vector.
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @param {*} meshVectorExtension
  * @returns {ModelComponents.Vector}
  * @ignore
@@ -2107,7 +2090,7 @@ function loadInstanceFeaturesLegacy(
 
 /**
  * Load resources associated with one node from a glTF JSON
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @param {object} gltfNode An entry from the <code>.nodes</code> array in the glTF JSON
  * @returns {ModelComponents.Node}
  * @private
@@ -2177,7 +2160,7 @@ function loadNode(loader, gltfNode) {
 
 /**
  * Load resources associated with the nodes in a glTF JSON
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @returns {ModelComponents.Node[]}
  * @private
  */
@@ -2411,7 +2394,7 @@ const scratchCenter = new Cartesian3();
  * before it's complete, such as accessor values and structural metadata, is
  * loaded through the promises in <code>_loaderPromises</code>.
  *
- * @param {GltfLoader} loader
+ * @param {GltfSource} loader
  * @private
  */
 function parse(loader) {
@@ -2573,4 +2556,4 @@ function unloadMeshPrimitiveGpm(loader) {
   }
 }
 
-export default GltfLoader;
+export default GltfSource;

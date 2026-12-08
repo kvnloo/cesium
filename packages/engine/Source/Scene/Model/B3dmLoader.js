@@ -10,13 +10,13 @@ import Axis from "../Axis.js";
 import B3dmParser from "../B3dmParser.js";
 import Cesium3DTileFeatureTable from "../Cesium3DTileFeatureTable.js";
 import StructuralMetadata from "../StructuralMetadata.js";
-import GltfLoader from "../GltfLoader.js";
+import GltfSource from "../GltfSource.js";
 import MetadataClass from "../MetadataClass.js";
 import ModelComponents from "../ModelComponents.js";
 import ModelUtility from "./ModelUtility.js";
 import parseBatchTable from "../parseBatchTable.js";
 import PropertyTable from "../PropertyTable.js";
-import ResourceLoader from "../ResourceLoader.js";
+import getLoaderError from "../getLoaderError.js";
 import VertexAttributeSemantic from "../VertexAttributeSemantic.js";
 
 const B3dmLoaderState = {
@@ -32,12 +32,13 @@ const FeatureIdAttribute = ModelComponents.FeatureIdAttribute;
 /**
  * Loads a Batched 3D Model.
  * <p>
- * Implements the {@link ResourceLoader} interface.
+ * Implements the {@link ModelSource} interface.
  * </p>
  *
+ * @implements {ModelSource}
  * @private
  */
-class B3dmLoader extends ResourceLoader {
+class B3dmLoader {
   /**
    * @param {object} options Object with the following properties:
    * @param {Resource} options.b3dmResource The {@link Resource} containing the b3dm.
@@ -52,8 +53,6 @@ class B3dmLoader extends ResourceLoader {
    * @param {boolean} [options.loadForClassification=false] If <code>true</code> and if the model has feature IDs, load the feature IDs and indices as typed arrays. This is useful for batching features for classification.
    */
   constructor(options) {
-    super();
-
     options = options ?? Frozen.EMPTY_OBJECT;
 
     const b3dmResource = options.b3dmResource;
@@ -89,7 +88,7 @@ class B3dmLoader extends ResourceLoader {
 
     this._promise = undefined;
 
-    this._gltfLoader = undefined;
+    this._gltfSource = undefined;
 
     // Loaded results.
     this._batchLength = 0;
@@ -110,18 +109,6 @@ class B3dmLoader extends ResourceLoader {
    */
   get incrementallyLoadTextures() {
     return this._incrementallyLoadTextures;
-  }
-
-  /**
-   * The cache key of the resource
-   *
-   *
-   * @type {string}
-   * @readonly
-   * @private
-   */
-  get cacheKey() {
-    return undefined;
   }
 
   /**
@@ -177,7 +164,7 @@ class B3dmLoader extends ResourceLoader {
       binary: batchTableBinary,
     };
 
-    const gltfLoader = new GltfLoader({
+    const gltfSource = new GltfSource({
       typedArray: b3dm.gltf,
       upAxis: this._upAxis,
       forwardAxis: this._forwardAxis,
@@ -190,18 +177,18 @@ class B3dmLoader extends ResourceLoader {
       renameBatchIdSemantic: true,
     });
 
-    this._gltfLoader = gltfLoader;
+    this._gltfSource = gltfSource;
     this._state = B3dmLoaderState.LOADING;
 
     const that = this;
-    this._promise = gltfLoader
+    this._promise = gltfSource
       .load()
       .then(function () {
-        if (that.isDestroyed()) {
+        if (that.isUnloaded()) {
           return;
         }
 
-        const components = gltfLoader.components;
+        const components = gltfSource.components;
 
         // Combine the RTC_CENTER transform from the b3dm and the CESIUM_RTC
         // transform from the glTF. In practice usually only one or the
@@ -222,7 +209,7 @@ class B3dmLoader extends ResourceLoader {
         return that;
       })
       .catch(function (error) {
-        if (that.isDestroyed()) {
+        if (that.isUnloaded()) {
           return;
         }
 
@@ -241,8 +228,8 @@ class B3dmLoader extends ResourceLoader {
   }
 
   unload() {
-    if (defined(this._gltfLoader) && !this._gltfLoader.isDestroyed()) {
-      this._gltfLoader.unload();
+    if (defined(this._gltfSource) && !this._gltfSource.isUnloaded()) {
+      this._gltfSource.unload();
     }
 
     this._components = undefined;
@@ -255,7 +242,7 @@ function handleError(b3dmLoader, error) {
   b3dmLoader.unload();
   b3dmLoader._state = B3dmLoaderState.FAILED;
   const errorMessage = "Failed to load b3dm";
-  error = b3dmLoader.getError(errorMessage, error);
+  error = getLoaderError(errorMessage, error);
   return Promise.reject(error);
 }
 

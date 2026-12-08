@@ -1,6 +1,6 @@
 import { RuntimeError, defined } from "@cesium/core";
 import {
-  GltfLoader,
+  GltfSource,
   GltfVertexDataLoader,
   I3dmLoader,
   InstanceAttributeSemantic,
@@ -62,8 +62,8 @@ describe(
       ResourceCache.clearForSpecs();
     });
 
-    function createGltfLoader(gltfPath, incrementallyLoadTextures) {
-      return new GltfLoader({
+    function createGltfSource(gltfPath, incrementallyLoadTextures) {
+      return new GltfSource({
         gltfResource: new Resource({
           url: gltfPath,
         }),
@@ -73,7 +73,7 @@ describe(
 
     async function loadGltf(gltfPath, options, targetScene) {
       const gpuResources = await loadModelGpuResources(
-        createGltfLoader(gltfPath),
+        createGltfSource(gltfPath),
         targetScene ?? scene,
         options,
       );
@@ -229,7 +229,7 @@ describe(
     });
 
     it("releases data loaders once their buffers and retained values exist", async function () {
-      const loader = createGltfLoader(triangle);
+      const loader = createGltfSource(triangle);
       await loader.load();
       const positions = getAttribute(
         loader.components.nodes[0].primitives[0].attributes,
@@ -259,7 +259,7 @@ describe(
     });
 
     it("creates buffers from values held in memory, leaving them in the tree until the source unloads", async function () {
-      const loader = createGltfLoader(boxWithPrimitiveOutline);
+      const loader = createGltfSource(boxWithPrimitiveOutline);
       await loader.load();
       const first = new ModelGpuResources({ modelSource: loader });
       gpuResourcesToDestroy.push(first);
@@ -373,7 +373,7 @@ describe(
     });
 
     it("throws if a buffer fails to load", async function () {
-      const loader = createGltfLoader(triangle);
+      const loader = createGltfSource(triangle);
       await loader.load();
       spyOn(GltfVertexDataLoader.prototype, "load").and.returnValue(
         Promise.reject(new RuntimeError("Failed to load vertex data")),
@@ -398,7 +398,7 @@ describe(
     });
 
     async function createIncrementalGpuResources(gltfPath) {
-      const loader = createGltfLoader(gltfPath, true);
+      const loader = createGltfSource(gltfPath, true);
       await loader.load();
       const gpuResources = new ModelGpuResources({ modelSource: loader });
       loader.unload();
@@ -467,7 +467,7 @@ describe(
         return Promise.reject(new Error("404 Not Found"));
       });
 
-      const loader = createGltfLoader(boxTextured);
+      const loader = createGltfSource(boxTextured);
       await loader.load();
       const gpuResources = new ModelGpuResources({ modelSource: loader });
       loader.unload();

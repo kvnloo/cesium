@@ -75,7 +75,7 @@ class GltfDracoLoader extends ResourceLoader {
    *
    * @type {object}
    * @readonly
-   * @private
+   * @ignore
    */
   get decodedData() {
     return this._decodedData;
@@ -84,7 +84,7 @@ class GltfDracoLoader extends ResourceLoader {
   /**
    * Loads the resource.
    * @returns {Promise<GltfDracoLoader>} A promise which resolves to the loader when the resource loading is completed.
-   * @private
+   * @ignore
    */
   async load() {
     if (defined(this._promise)) {

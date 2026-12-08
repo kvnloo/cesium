@@ -27,7 +27,8 @@ class DracoLoader {
         })
         .catch((error) => {
           DracoLoader._error = error;
-        });
+        })
+        .finally(startQueuedDecodes);
       DracoLoader._decoderTaskProcessor = processor;
     }
 
@@ -35,28 +36,21 @@ class DracoLoader {
   }
 
   /**
-   * Decodes a compressed point cloud. Returns undefined if the task cannot be scheduled.
+   * Decodes a compressed point cloud. A decode that can't start right away waits in a queue,
+   * and queued decodes start in order as decoder workers become available.
    * @private
+   *
+   * @returns {Promise} A promise that resolves to the decoded point cloud.
    *
    * @exception {RuntimeError} Draco decoder could not be initialized.
    */
   static decodePointCloud(parameters) {
-    const decoderTaskProcessor = DracoLoader._getDecoderTaskProcessor();
-    if (defined(DracoLoader._error)) {
-      throw DracoLoader._error;
-    }
-
-    if (!DracoLoader._taskProcessorReady) {
-      // The task processor is not ready to schedule tasks
-      return;
-    }
-    return decoderTaskProcessor.scheduleTask(parameters, [
-      parameters.buffer.buffer,
-    ]);
+    return queueDecode(parameters, [parameters.buffer.buffer]);
   }
 
   /**
-   * Decodes a buffer view. Returns undefined if the task cannot be scheduled.
+   * Decodes a buffer view. A decode that can't start right away waits in a queue,
+   * and queued decodes start in order as decoder workers become available.
    *
    * @param {object} options Object with the following properties:
    * @param {Uint8Array} options.array The typed array containing the buffer view data.
@@ -70,18 +64,56 @@ class DracoLoader {
    * @exception {RuntimeError} Draco decoder could not be initialized.
    */
   static decodeBufferView(options) {
-    const decoderTaskProcessor = DracoLoader._getDecoderTaskProcessor();
+    return queueDecode(options, [options.array.buffer]);
+  }
+}
 
-    if (defined(DracoLoader._error)) {
-      throw DracoLoader._error;
+function queueDecode(parameters, transferableObjects) {
+  DracoLoader._getDecoderTaskProcessor();
+  if (defined(DracoLoader._error)) {
+    return Promise.reject(DracoLoader._error);
+  }
+
+  return new Promise(function (resolve, reject) {
+    DracoLoader._decodeQueue.push({
+      parameters: parameters,
+      transferableObjects: transferableObjects,
+      resolve: resolve,
+      reject: reject,
+    });
+    startQueuedDecodes();
+  });
+}
+
+function startQueuedDecodes() {
+  const queue = DracoLoader._decodeQueue;
+  const error = DracoLoader._error;
+  if (defined(error)) {
+    for (const decode of queue) {
+      decode.reject(error);
     }
+    queue.length = 0;
+    return;
+  }
 
-    if (!DracoLoader._taskProcessorReady) {
-      // The task processor is not ready to schedule tasks
+  if (!DracoLoader._taskProcessorReady) {
+    return;
+  }
+
+  const decoderTaskProcessor = DracoLoader._decoderTaskProcessor;
+  while (queue.length > 0) {
+    const decode = queue[0];
+    const promise = decoderTaskProcessor.scheduleTask(
+      decode.parameters,
+      decode.transferableObjects,
+    );
+    if (!defined(promise)) {
+      // All decoder workers are busy
       return;
     }
 
-    return decoderTaskProcessor.scheduleTask(options, [options.array.buffer]);
+    queue.shift();
+    promise.then(decode.resolve, decode.reject).then(startQueuedDecodes);
   }
 }
 
@@ -95,5 +127,6 @@ DracoLoader._maxDecodingConcurrency = Math.max(
 DracoLoader._decoderTaskProcessor = undefined;
 DracoLoader._taskProcessorReady = false;
 DracoLoader._error = undefined;
+DracoLoader._decodeQueue = [];
 
 export default DracoLoader;

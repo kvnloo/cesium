@@ -1,3 +1,4 @@
+import { RuntimeError } from "@cesium/core";
 import GltfSpzLoader, {
   estimateSpzMemoryBytes,
   getSpzInfoFromGltf,
@@ -70,7 +71,11 @@ describe("Scene/GltfSpzLoader", function () {
       baseResource: baseResource,
     });
 
-    await loader.load();
+    // The bytes are not SPZ data, so decoding them fails
+    await expectAsync(loader.load()).toBeRejectedWithError(
+      RuntimeError,
+      /^Failed to load SPZ/,
+    );
 
     expect(resourceCache.getBufferViewLoader).toHaveBeenCalledWith({
       gltf: gltf,
@@ -78,5 +83,7 @@ describe("Scene/GltfSpzLoader", function () {
       gltfResource: gltfResource,
       baseResource: baseResource,
     });
+    expect(bufferViewLoader.load).toHaveBeenCalled();
+    expect(resourceCache.unload).toHaveBeenCalledWith(bufferViewLoader);
   });
 });

@@ -52,12 +52,9 @@ class GltfDracoLoader extends ResourceLoader {
     this._draco = draco;
     this._cacheKey = cacheKey;
     this._bufferViewLoader = undefined;
-    this._bufferViewTypedArray = undefined;
-    this._decodePromise = undefined;
     this._decodedData = undefined;
     this._state = ResourceLoaderState.UNLOADED;
     this._promise = undefined;
-    this._dracoError = undefined;
   }
 
   /**
@@ -100,87 +97,6 @@ class GltfDracoLoader extends ResourceLoader {
   }
 
   /**
-   * Processes the resource until it becomes ready.
-   *
-   * @param {FrameState} frameState The frame state.
-   * @private
-   */
-  process(frameState) {
-    //>>includeStart('debug', pragmas.debug);
-    Check.typeOf.object("frameState", frameState);
-    //>>includeEnd('debug');
-
-    if (this._state === ResourceLoaderState.READY) {
-      return true;
-    }
-
-    if (this._state !== ResourceLoaderState.PROCESSING) {
-      return false;
-    }
-
-    if (defined(this._dracoError)) {
-      handleError(this, this._dracoError);
-    }
-
-    if (!defined(this._bufferViewTypedArray)) {
-      // Not ready to decode the Draco buffer
-      return false;
-    }
-
-    if (defined(this._decodePromise)) {
-      // Currently decoding
-      return false;
-    }
-
-    const draco = this._draco;
-    const primitive = this._primitive;
-    const gltf = this._gltf;
-    const bufferViews = gltf.bufferViews;
-    const bufferViewId = draco.bufferView;
-    const bufferView = bufferViews[bufferViewId];
-    const compressedAttributes = draco.attributes;
-
-    // Skip de-quantization transform if present for floating point attributes.
-    // They will stay quantized in memory and be dequantized in the shader.
-    const attributesToSkipTransform = [];
-
-    for (const attribute in primitive.attributes) {
-      if (primitive.attributes.hasOwnProperty(attribute)) {
-        const dracoAttributeType = getDracoAttributeType(attribute);
-        if (defined(dracoAttributeType)) {
-          const accessor = gltf.accessors[primitive.attributes[attribute]];
-          if (accessor.componentType === ComponentDatatype.FLOAT) {
-            if (!attributesToSkipTransform.includes(dracoAttributeType)) {
-              attributesToSkipTransform.push(dracoAttributeType);
-            }
-          }
-        }
-      }
-    }
-
-    const decodeOptions = {
-      // Need to make a copy of the typed array otherwise the underlying
-      // ArrayBuffer may be accessed on both the worker and the main thread. This
-      // leads to errors such as "ArrayBuffer at index 0 is already detached".
-      // PERFORMANCE_IDEA: Look into SharedArrayBuffer to get around this.
-      array: new Uint8Array(this._bufferViewTypedArray),
-      bufferView: bufferView,
-      compressedAttributes: compressedAttributes,
-      dequantizeInShader: true,
-      attributesToSkipTransform: attributesToSkipTransform,
-    };
-
-    const decodePromise = DracoLoader.decodeBufferView(decodeOptions);
-
-    if (!defined(decodePromise)) {
-      // Cannot schedule task this frame
-      return false;
-    }
-
-    this._decodePromise = processDecode(this, decodePromise);
-  }
-
-  /**
    * Unloads the resource.
    * @private
    */
@@ -190,7 +106,6 @@ class GltfDracoLoader extends ResourceLoader {
     }
 
     this._bufferViewLoader = undefined;
-    this._bufferViewTypedArray = undefined;
     this._decodedData = undefined;
     this._gltf = undefined;
     this._primitive = undefined;
@@ -213,28 +128,10 @@ async function loadResources(loader) {
       return;
     }
 
-    loader._bufferViewTypedArray = bufferViewLoader.typedArray;
-    loader._state = ResourceLoaderState.PROCESSING;
-    return loader;
-  } catch (error) {
-    if (loader.isDestroyed()) {
-      return;
-    }
+    const results = await DracoLoader.decodeBufferView(
+      getDecodeOptions(loader, bufferViewLoader.typedArray),
+    );
 
-    handleError(loader, error);
-  }
-}
-
-function handleError(dracoLoader, error) {
-  dracoLoader.unload();
-  dracoLoader._state = ResourceLoaderState.FAILED;
-  const errorMessage = "Failed to load Draco";
-  throw dracoLoader.getError(errorMessage, error);
-}
-
-async function processDecode(loader, decodePromise) {
-  try {
-    const results = await decodePromise;
     if (loader.isDestroyed()) {
       return;
     }
@@ -247,15 +144,57 @@ async function processDecode(loader, decodePromise) {
       vertexAttributes: results.attributeData,
     };
     loader._state = ResourceLoaderState.READY;
-    return loader._baseResource;
+    return loader;
   } catch (error) {
     if (loader.isDestroyed()) {
       return;
     }
 
-    // Capture this error so it can be thrown on the next `process` call
-    loader._dracoError = error;
+    handleError(loader, error);
   }
+}
+
+function getDecodeOptions(loader, bufferViewTypedArray) {
+  const draco = loader._draco;
+  const primitive = loader._primitive;
+  const gltf = loader._gltf;
+
+  // Skip de-quantization transform if present for floating point attributes.
+  // They will stay quantized in memory and be dequantized in the shader.
+  const attributesToSkipTransform = [];
+
+  for (const attribute in primitive.attributes) {
+    if (primitive.attributes.hasOwnProperty(attribute)) {
+      const dracoAttributeType = getDracoAttributeType(attribute);
+      if (defined(dracoAttributeType)) {
+        const accessor = gltf.accessors[primitive.attributes[attribute]];
+        if (accessor.componentType === ComponentDatatype.FLOAT) {
+          if (!attributesToSkipTransform.includes(dracoAttributeType)) {
+            attributesToSkipTransform.push(dracoAttributeType);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    // Need to make a copy of the typed array otherwise the underlying
+    // ArrayBuffer may be accessed on both the worker and the main thread. This
+    // leads to errors such as "ArrayBuffer at index 0 is already detached".
+    // PERFORMANCE_IDEA: Look into SharedArrayBuffer to get around this.
+    array: new Uint8Array(bufferViewTypedArray),
+    bufferView: gltf.bufferViews[draco.bufferView],
+    compressedAttributes: draco.attributes,
+    dequantizeInShader: true,
+    attributesToSkipTransform: attributesToSkipTransform,
+  };
+}
+
+function handleError(dracoLoader, error) {
+  dracoLoader.unload();
+  dracoLoader._state = ResourceLoaderState.FAILED;
+  const errorMessage = "Failed to load Draco";
+  throw dracoLoader.getError(errorMessage, error);
 }
 
 const SemanticToDracoAttributeType = {};

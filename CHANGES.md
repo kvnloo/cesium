@@ -7,6 +7,7 @@
 #### Breaking Changes :mega:
 
 - glTF models listing `KHR_blend` in `extensionsRequired` now fail to load. Its blend functions have been ignored since CesiumJS 1.97. [#14114](https://github.com/CesiumGS/cesium/pull/14114)
+- `Model.fromGltfAsync` now rejects, and 3D Tiles raise `Cesium3DTileset.tileFailed`, when a glTF fails to parse or its metadata, skins, animations, outlines, or similar data fail to load, instead of raising `Model.errorEvent`. [#14169](https://github.com/CesiumGS/cesium/pull/14169)
 
 #### Additions :tada:
 
